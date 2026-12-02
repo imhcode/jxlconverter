@@ -56,27 +56,25 @@ Events sent (anonymous, never file names or image data):
 
 `.github/workflows/deploy.yml` builds `jxlconverter` (Linux amd64 + arm64) with the web app embedded.
 
-- **Push to `main`**: uploads the binary to `~/jxlconverter/jxlconverter` on the server over SSH,
-  installs the systemd **user** service from `deploy/jxlconverter.service`, restarts it, and checks
-  `http://127.0.0.1:8090/up`. No root, no Nginx.
+- **Push to `main`**: after build and tests pass, connects to the production server (`oracle`, Docker) over SSH
+  with a restricted deploy key. The server builds the image natively at that commit, swaps the tag,
+  checks `/up`, and rolls back automatically if the check fails. No root, no Nginx.
 - **Push a tag `v*`** (e.g. `git tag v1.0.0 && git push origin v1.0.0`): publishes a GitHub Release
   with both binaries and `SHA256SUMS`.
 
 ### One-time setup
 
-1. **Server** (once, so the user service survives logout and reboot):
-
-   ```bash
-   sudo loginctl enable-linger <user>
-   ```
+1. **Server**: the deploy key is installed in `authorized_keys` as
+   `command="/srv/infra/bin/deploy-gate",restrict ssh-ed25519 AAAA… ci-deploy`, so it can only request
+   `jxl <commit sha>` (the script lives in the infra repo on the server).
 
 2. **Repository secrets** (Settings → Secrets and variables → Actions):
 
    | Secret | Required | Value |
    |---|---|---|
-   | `SSH_KEY` | yes | Full contents of the private key `jxl_deploy` |
+   | `SSH_KEY` | yes | Full contents of the private deploy key |
    | `SSH_HOST` | yes | Server IP or hostname |
-   | `SSH_USER` | yes | User whose `authorized_keys` has `jxl_deploy.pub` |
+   | `SSH_USER` | yes | User whose `authorized_keys` holds the deploy key (forced command) |
    | `SSH_PORT` | no | Defaults to `22` |
    | `SSH_KNOWN_HOSTS` | no | `<host> ssh-ed25519 AAAA…` (from `/etc/ssh/ssh_host_ed25519_key.pub`) to pin the host key |
    | `VITE_GA_ID` | no | GA4 Measurement ID, baked in at build time |
