@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: deploy-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false  # never cut a deploy off mid-build
 
 permissions:
   contents: read
@@ -52,18 +52,14 @@ jobs:
           path: bin/
           retention-days: 14
 
+  # Production runs on the `oracle` server (arm64, Docker). The image is built natively there
+  # from this public repo at the pushed commit; the SSH key can only run
+  # /srv/infra/bin/deploy-gate, which builds, switches the tag, health-checks and rolls back.
   deploy:
     needs: build
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: binaries
-          path: bin
-
       - name: Check deploy secrets
         env:
           SSH_KEY: ${{ secrets.SSH_KEY }}
@@ -97,51 +93,16 @@ jobs:
           fi
           chmod 600 ~/.ssh/known_hosts
 
-      - name: Upload binary and restart service
+      - name: Build and deploy on oracle
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
         run: |
           set -euo pipefail
-          PORT="${SSH_PORT:-22}"
-          OPTS="-i $HOME/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes"
-          TARGET="$SSH_USER@$SSH_HOST"
-          remote() { ssh $OPTS -p "$PORT" "$TARGET" "$@"; }
-
-          case "$(remote uname -m)" in
-            x86_64)        ARCH=amd64 ;;
-            aarch64|arm64) ARCH=arm64 ;;
-            *) echo "::error::Unsupported server architecture"; exit 1 ;;
-          esac
-          echo "Server architecture: $ARCH"
-
-          remote 'mkdir -p ~/jxlconverter ~/.config/systemd/user'
-          scp $OPTS -P "$PORT" "bin/jxlconverter-linux-$ARCH" "$TARGET:jxlconverter/jxlconverter.new"
-          scp $OPTS -P "$PORT" deploy/jxlconverter.service "$TARGET:.config/systemd/user/jxlconverter.service"
-
-          remote 'bash -s' <<'REMOTE'
-          set -euo pipefail
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          cd ~/jxlconverter
-          chmod 755 jxlconverter.new
-          mv -f jxlconverter.new jxlconverter
-          systemctl --user daemon-reload
-          systemctl --user enable jxlconverter >/dev/null 2>&1
-          systemctl --user restart jxlconverter
-          if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]; then
-            echo "::warning::Linger is off: run 'sudo loginctl enable-linger $USER' once so the service survives logout/reboot."
-          fi
-          for i in 1 2 3 4 5; do
-            if curl -fsS http://127.0.0.1:8090/up >/dev/null; then
-              echo "Deployed $(./jxlconverter -version), healthy on 127.0.0.1:8090"
-              exit 0
-            fi
-            sleep 1
-          done
-          systemctl --user status jxlconverter --no-pager || true
-          exit 1
-          REMOTE
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -p "${SSH_PORT:-22}" \
+            "$SSH_USER@$SSH_HOST" "jxl $GITHUB_SHA"
 
       - name: Clean up key
         if: always()
